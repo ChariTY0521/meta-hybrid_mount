@@ -37,6 +37,23 @@ fn layout(s: &LayoutSnapshot) -> PartitionLayout {
 }
 
 #[test]
+fn mismatched_fdinfo_mount_ids_fall_back_to_device_identity() {
+    let mut s = snapshot();
+    let mut vendor_mount = mount("/vendor", "/", 18);
+    vendor_mount.majmin = "253:3".into();
+    s.mounts.push(vendor_mount);
+    let mut vendor = evidence("/vendor", 42, 55);
+    vendor.dev = 64771; // 253:3, fdinfo mnt_id differs from mountinfo mnt_id
+    s.paths.insert("/vendor".into(), vendor.clone());
+    s.paths.insert("/system/vendor".into(), vendor);
+    let l = layout(&s);
+    assert_eq!(
+        l.map_target("vendor/etc/demo").unwrap(),
+        ("vendor".into(), PathBuf::from("/vendor/etc/demo"))
+    );
+}
+
+#[test]
 fn aliases_in_both_directions_use_the_resolved_tree() {
     for canonical in ["/vendor", "/system/vendor"] {
         let mut s = snapshot();
