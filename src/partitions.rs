@@ -143,11 +143,31 @@ impl PartitionLayout {
     }
 }
 
-fn visible_mount<'a>(snapshot: &'a LayoutSnapshot, path: &PathEvidence) -> Option<&'a MountEntry> {
-    snapshot
-        .mounts
+fn dev_to_majmin(dev: u64) -> String {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    format!("{major}:{minor}")
+}
+
+fn resolve_visible_mount<'a>(mounts: &'a [MountEntry], path: &PathEvidence) -> Option<&'a MountEntry> {
+    if let Some(m) = mounts
         .iter()
         .find(|m| m.mnt_id == path.visible_mount_id && path.canonical.starts_with(&m.mount_point))
+    {
+        return Some(m);
+    }
+    // Some vendor kernels (e.g. Huawei 5.4) expose fdinfo mnt_id in a different
+    // ID space than /proc/<tid>/mountinfo. Fall back to the deepest mount point
+    // on the same st_dev filesystem identity.
+    let majmin = dev_to_majmin(path.dev);
+    mounts
+        .iter()
+        .filter(|m| m.majmin == majmin && path.canonical.starts_with(&m.mount_point))
+        .max_by_key(|m| m.mount_point.components().count())
+}
+
+fn visible_mount<'a>(snapshot: &'a LayoutSnapshot, path: &PathEvidence) -> Option<&'a MountEntry> {
+    resolve_visible_mount(&snapshot.mounts, path)
 }
 
 fn identity(snapshot: &LayoutSnapshot, path: &PathEvidence) -> Result<PartitionIdentity> {
@@ -449,6 +469,15 @@ pub fn capture_layout_snapshot(names: &[String], mounts: &[MountEntry]) -> Resul
                     .path_errors
                     .insert(mount.mount_point.clone(), err.to_string());
             }
+        }
+    }
+    // Normalize fdinfo mnt_id values to mountinfo mnt_id values so later
+    // identity comparisons stay consistent even when the kernel reports two
+    // different ID spaces (Huawei 5.4: fixed +37 offset observed).
+    let resolved_mounts = snapshot.mounts.clone();
+    for probe in snapshot.paths.values_mut() {
+        if let Some(mount) = resolve_visible_mount(&resolved_mounts, probe) {
+            probe.visible_mount_id = mount.mnt_id;
         }
     }
     Ok(snapshot)
